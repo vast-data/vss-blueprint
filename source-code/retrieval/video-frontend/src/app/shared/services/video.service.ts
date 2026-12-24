@@ -36,6 +36,12 @@ export class VideoService {
     return `${this.apiUrl}/videos/stream?${params.toString()}`;
   }
 
+  /** Small JPEG for a card. Token is in the query because img tags cannot set headers. */
+  getThumbnailUrl(source: string, token: string): string {
+    const params = new URLSearchParams({ source, token });
+    return `${this.apiUrl}/videos/thumbnail?${params.toString()}`;
+  }
+
   /**
    * Same object as the stream proxy, as a time-limited presigned S3 GET URL.
    * Configure S3 bucket CORS before using this as the video element src from the browser.
