@@ -17,9 +17,12 @@ class Settings(BaseModel):
     output_format: str = "mp4"
     output_bucket_suffix: str = "-segments"  # e.g., videos -> videos-segments
     # Lower value is higher quality.
-    video_crf: int = 18
+    video_crf: int = 23
     ffmpeg_preset: str = "medium"
     audio_bitrate: str = "192k"
+    # Cap on the shorter side in pixels, so portrait 1080x1920 counts as 1080p.
+    # 0 disables. Smaller videos are never upscaled.
+    max_output_short_side: int = 1080
     
     @classmethod
     def from_ctx_secrets(cls, secrets: Dict[str, Any]) -> "Settings":
