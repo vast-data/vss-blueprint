@@ -1911,12 +1911,15 @@ class VastDBService:
 
 # Global VastDB service instance
 _vastdb_service: VastDBService | None = None
+_vastdb_service_lock = threading.Lock()
 
 
 def get_vastdb_service() -> VastDBService:
     """Get or create global VastDB service instance"""
     global _vastdb_service
     if _vastdb_service is None:
-        _vastdb_service = VastDBService()
+        with _vastdb_service_lock:
+            if _vastdb_service is None:
+                _vastdb_service = VastDBService()
     return _vastdb_service
 

@@ -61,6 +61,7 @@ class Settings(BaseSettings):
     visual_embedding_http_scheme: str = Field(default="", description="Visual NIM scheme (defaults to embedding scheme)")
     visual_embedding_local_nim: bool = Field(default=False, description="Use local NIM for visual embeddings")
     hybrid_text_weight: float = Field(default=0.6, ge=0.0, le=1.0, description="Hybrid search weight for text vs visual")
+    search_max_parallel: int = Field(default=8, ge=1, description="Searches one worker process runs at the same time")
     
     # Cosmos-Reason3 text synthesis
     cosmos_host: str = Field(default="", description="Cosmos-Reason3 host (same as ingest reasoner)")
