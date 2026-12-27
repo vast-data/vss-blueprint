@@ -1204,10 +1204,16 @@ def deploy_k8s(site: dict, keys: dict) -> None:
         "your.registry/org/vss2-batch:latest": image_ref(site["images"]["kubernetes"]["batch_sync"], None),
     }
     tls = https_config(site)
+    raw_replicas = site["site"].get("backend_replicas")
+    backend_replicas = 2 if raw_replicas in (None, "") else int(raw_replicas)
+    if backend_replicas < 1:
+        raise SystemExit(f"site.backend_replicas must be >= 1, got {backend_replicas}")
     for src in K8S_DIR.glob("*.yaml"):
         text = src.read_text()
         for old, new in images.items():
             text = text.replace(old, new)
+        if src.name == "backend-deployment.yaml":
+            text = re.sub(r"^(\s*replicas:\s*)\d+", rf"\g<1>{backend_replicas}", text, count=1, flags=re.M)
         if tls and "kind: Ingress" in text:
             text = with_ingress_tls(text, tls["secret"])
         (k8s / src.name).write_text(text)
