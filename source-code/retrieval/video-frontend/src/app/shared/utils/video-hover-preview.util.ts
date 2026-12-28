@@ -126,15 +126,10 @@ export function playHoverPreview(
     video.addEventListener('error', onError, { once: true });
     ensureVideoMuted(video);
 
-    const alreadyHasSource =
-      !!video.currentSrc &&
-      (video.currentSrc === url || video.dataset['previewUrl'] === url);
-    if (!alreadyHasSource) {
-      video.dataset['previewUrl'] = url;
+    // currentSrc can outlive a removed src, so compare the attribute.
+    if (video.getAttribute('src') !== url) {
       video.src = url;
       video.load();
-    } else if (!video.dataset['previewUrl']) {
-      video.dataset['previewUrl'] = url;
     }
 
     if (video.readyState >= HTMLMediaElement.HAVE_FUTURE_DATA) {

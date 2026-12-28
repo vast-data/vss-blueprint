@@ -4,7 +4,6 @@ import {
   Input,
   Output,
   ViewChild,
-  ElementRef,
   inject,
   OnChanges,
   SimpleChanges,
@@ -15,10 +14,8 @@ import { MatIconModule } from '@angular/material/icon';
 import { MatChipsModule } from '@angular/material/chips';
 import { MatTooltipModule } from '@angular/material/tooltip';
 import { MatButtonModule } from '@angular/material/button';
-import { MatProgressSpinnerModule } from '@angular/material/progress-spinner';
 import { DomSanitizer, SafeHtml } from '@angular/platform-browser';
 import { ChunkSearchResult } from '../../../shared/models/video.model';
-import { VideoService } from '../../../shared/services/video.service';
 import {
   extractHighlightTerms,
   highlightQueryTerms,
@@ -29,7 +26,7 @@ import {
 import { explorePlayLabel as formatExplorePlayLabel } from '../../../shared/utils/chunk-display.util';
 import { formatAbsoluteTime, formatUploadBadgeTime } from '../../../shared/utils/time.util';
 import { BackendModelsService } from '../../../shared/services/backend-models.service';
-import { playHoverPreview, stopHoverPreview, claimHoverPreview, releaseHoverPreview } from '../../../shared/utils/video-hover-preview.util';
+import { ClipPreviewComponent } from '../../../shared/components/clip-preview.component';
 
 @Component({
   selector: 'app-chunk-card',
@@ -41,32 +38,14 @@ import { playHoverPreview, stopHoverPreview, claimHoverPreview, releaseHoverPrev
     MatChipsModule,
     MatTooltipModule,
     MatButtonModule,
-    MatProgressSpinnerModule,
+    ClipPreviewComponent,
   ],
   template: `
         <mat-card class="chunk-card"
               (mouseenter)="onHoverStart()"
               (mouseleave)="onHoverEnd()">
       <div class="video-preview-container" (click)="onOpen()">
-        <video
-          #videoElement
-          [src]="previewUrl || null"
-          class="video-preview"
-          muted
-          [loop]="true"
-          playsinline
-          preload="metadata"
-          (loadedmetadata)="onPreviewFrameReady()"
-          (loadeddata)="onVideoLoaded()">
-        </video>
-        @if (previewLoading) {
-          <div class="preview-loading">
-            <mat-spinner diameter="32"></mat-spinner>
-          </div>
-        }
-        <div class="play-overlay" [class.hidden]="isPlaying || previewFrameReady">
-          <mat-icon>play_circle_filled</mat-icon>
-        </div>
+        <app-clip-preview [source]="previewSource"></app-clip-preview>
         <div class="upload-badge" [matTooltip]="uploadTooltip()">
           <mat-icon>schedule</mat-icon>
           {{ formatUploadDate(chunk.upload_timestamp) }}
@@ -254,43 +233,6 @@ import { playHoverPreview, stopHoverPreview, claimHoverPreview, releaseHoverPrev
 
     .video-preview-container * {
       cursor: pointer !important;
-    }
-
-    .preview-loading {
-      position: absolute;
-      inset: 0;
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      background: rgba(0, 0, 0, 0.45);
-      pointer-events: none;
-      z-index: 2;
-    }
-
-    .video-preview {
-      width: 100%;
-      height: 100%;
-      object-fit: cover;
-    }
-
-    .play-overlay {
-      position: absolute;
-      inset: 0;
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      background: rgba(0, 0, 0, 0.35);
-      pointer-events: none;
-      transition: opacity 0.25s;
-
-      &.hidden { opacity: 0; }
-
-      mat-icon {
-        font-size: 3.5rem;
-        width: 3.5rem;
-        height: 3.5rem;
-        color: #fff;
-      }
     }
 
     .upload-badge {
@@ -741,7 +683,6 @@ import { playHoverPreview, stopHoverPreview, claimHoverPreview, releaseHoverPrev
   `],
 })
 export class ChunkCardComponent implements OnChanges {
-  private videoService = inject(VideoService);
   private sanitizer = inject(DomSanitizer);
   private appConfig = inject(BackendModelsService);
 
@@ -754,16 +695,12 @@ export class ChunkCardComponent implements OnChanges {
   @Output() deleteVideo = new EventEmitter<ChunkSearchResult>();
   @Output() openStreamChunk = new EventEmitter<{ chunk: ChunkSearchResult; chunkIndex: number }>();
 
-  @ViewChild('videoElement') videoElement?: ElementRef<HTMLVideoElement>;
+  @ViewChild(ClipPreviewComponent) preview?: ClipPreviewComponent;
 
-  previewUrl = '';
-  isPlaying = false;
-  previewLoading = false;
-  previewFrameReady = false;
+  previewSource = '';
   isExpanded = false;
   captionHtml: SafeHtml = '';
   private queryTerms: string[] = [];
-  private hoverAbort?: AbortController;
 
   ngOnChanges(changes: SimpleChanges) {
     if (changes['chunk']) {
@@ -773,17 +710,10 @@ export class ChunkCardComponent implements OnChanges {
   }
 
   private syncFromChunk() {
-    const token = localStorage.getItem('video_lab_token');
-    const source =
+    this.previewSource =
       this.chunk.preview_source?.trim() ||
       this.chunk.timeline?.[0]?.source?.trim() ||
       '';
-    this.previewFrameReady = false;
-    if (token && source) {
-      this.previewUrl = this.videoService.getStreamUrl(source, token);
-    } else {
-      this.previewUrl = '';
-    }
     this.queryTerms = extractHighlightTerms(this.chunk.query);
     const text = previewCaption(this.chunk);
     this.captionHtml = this.sanitizer.bypassSecurityTrustHtml(
@@ -901,46 +831,11 @@ export class ChunkCardComponent implements OnChanges {
     return objectMatchesQuery(label, this.queryTerms);
   }
 
-  onPreviewFrameReady() {
-    this.previewFrameReady = true;
-  }
-
-  onVideoLoaded() {
-    if (this.previewLoading) {
-      this.previewLoading = false;
-    }
-  }
-
-  async onHoverStart() {
-    const video = this.videoElement?.nativeElement;
-    if (!video || !this.previewUrl) return;
-
-    claimHoverPreview(video);
-
-    this.hoverAbort?.abort();
-    this.hoverAbort = new AbortController();
-    const signal = this.hoverAbort.signal;
-
-    this.previewLoading = true;
-    const played = await playHoverPreview(video, this.previewUrl, { signal });
-    if (!signal.aborted) {
-      this.previewLoading = false;
-      this.isPlaying = played;
-      if (played) {
-        claimHoverPreview(video);
-      }
-    }
+  onHoverStart() {
+    void this.preview?.play();
   }
 
   onHoverEnd() {
-    this.hoverAbort?.abort();
-    this.hoverAbort = undefined;
-    this.previewLoading = false;
-
-    const video = this.videoElement?.nativeElement;
-    if (!video) return;
-    stopHoverPreview(video);
-    releaseHoverPreview(video);
-    this.isPlaying = false;
+    this.preview?.stop();
   }
 }

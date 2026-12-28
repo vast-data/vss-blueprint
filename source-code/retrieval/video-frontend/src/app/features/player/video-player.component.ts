@@ -18,6 +18,7 @@ import { MatProgressSpinnerModule } from '@angular/material/progress-spinner';
 import { MatTooltipModule } from '@angular/material/tooltip';
 import { DomSanitizer, SafeHtml, SafeResourceUrl } from '@angular/platform-browser';
 import { ChunkSearchResult, TimelineSegment, VideoScope, VideoSearchResult } from '../../shared/models/video.model';
+import { ClipCacheService, ClipHandle, ClipPriority } from '../../shared/services/clip-cache.service';
 import { VideoService } from '../../shared/services/video.service';
 import {
   extractHighlightTerms,
@@ -899,6 +900,7 @@ export interface VideoPlayerData {
 export class VideoPlayerComponent implements OnInit, AfterViewInit, OnDestroy {
   private videoService = inject(VideoService);
   private explore = inject(ExploreService);
+  private clips = inject(ClipCacheService);
   private sanitizer = inject(DomSanitizer);
   private dialogRef = inject(MatDialogRef<VideoPlayerComponent>);
   private dialog = inject(MatDialog);
@@ -945,7 +947,13 @@ export class VideoPlayerComponent implements OnInit, AfterViewInit, OnDestroy {
   private hoverGen = 0;
   private hoverSub?: Subscription;
   private siblingSub?: Subscription;
-  private prefetchEl?: HTMLVideoElement;
+  /** Clips this player holds: the one playing, the one after it, and the hover preview. */
+  private mainClip?: ClipHandle;
+  private nextClip?: ClipHandle;
+  private hoverClip?: ClipHandle;
+  private nextClipSource = '';
+  private resumeBackground?: () => void;
+  private streamLoadToken = 0;
   private hoverTimeListener?: () => void;
 
   title = computed(() => this.chunk()?.filename ?? this.legacyVideo()?.filename ?? 'Video');
@@ -989,7 +997,10 @@ export class VideoPlayerComponent implements OnInit, AfterViewInit, OnDestroy {
   ngOnDestroy() {
     this.siblingSub?.unsubscribe();
     this.closeChunkHover();
-    this.clearPrefetch();
+    this.streamLoadToken++;
+    this.mainClip?.release();
+    this.nextClip?.release();
+    this.resumeBackground?.();
   }
 
   ngOnInit() {
@@ -1073,12 +1084,43 @@ export class VideoPlayerComponent implements OnInit, AfterViewInit, OnDestroy {
       if (!token) throw new Error('No authentication token found');
       if (!source) throw new Error('No video source available');
 
-      const streamUrl = this.playbackUrl(source, token);
-      this.streamUrl.set(this.sanitizer.bypassSecurityTrustResourceUrl(streamUrl));
+      void this.openSource(source, token);
     } catch (err: any) {
       this.error.set(err.message ?? 'Failed to load video');
       this.loading.set(false);
     }
+  }
+
+  /** Play the downloaded clip if there is one, else stream it. */
+  private async openSource(source: string, token: string) {
+    const load = ++this.streamLoadToken;
+    const previous = this.mainClip;
+    this.mainClip = undefined;
+    // The clip on screen gets the bandwidth until it plays.
+    this.resumeBackground ??= this.clips.holdBackground();
+
+    let url = this.playbackUrl(source, token);
+    const clip = this.clips.acquireForPlayback(source);
+    if (clip) {
+      try {
+        url = await clip.url;
+      } catch {
+        // Fall back to streaming.
+      }
+    }
+    if (load !== this.streamLoadToken) {
+      clip?.release();
+      previous?.release();
+      return;
+    }
+    this.mainClip = clip ?? undefined;
+    this.streamUrl.set(this.sanitizer.bypassSecurityTrustResourceUrl(url));
+    previous?.release();
+  }
+
+  private releaseBandwidth() {
+    this.resumeBackground?.();
+    this.resumeBackground = undefined;
   }
 
   loadVideo() {
@@ -1104,6 +1146,7 @@ export class VideoPlayerComponent implements OnInit, AfterViewInit, OnDestroy {
     this.loading.set(false);
     this.advancingSegment = false;
     this.prefetchAhead();
+    this.releaseBandwidth();
   }
 
   onVideoEnded() {
@@ -1258,6 +1301,7 @@ export class VideoPlayerComponent implements OnInit, AfterViewInit, OnDestroy {
   onVideoError(event?: Event) {
     console.error('[VIDEO PLAYER]', event);
     this.error.set('Failed to load video. Please try again.');
+    this.releaseBandwidth();
     this.loading.set(false);
   }
 
@@ -1483,9 +1527,12 @@ export class VideoPlayerComponent implements OnInit, AfterViewInit, OnDestroy {
       this.chunkHover.update((hover) => (hover ? { ...hover, loading: false, failed: true } : hover));
       return;
     }
-    this.chunkHover.update((hover) => (hover ? { ...hover, loading: false, failed: false } : hover));
-    setTimeout(() => {
+    this.hoverClip?.release();
+    const clip = this.clips.acquire(source, ClipPriority.Urgent);
+    this.hoverClip = clip;
+    void clip.url.catch(() => this.playbackUrl(source, token)).then((url) => {
       if (gen !== this.hoverGen) return;
+      this.chunkHover.update((hover) => (hover ? { ...hover, loading: false, failed: false } : hover));
       const video = this.chunkHoverVideo?.nativeElement;
       if (!video) return;
       this.clearHoverTimeListener(video);
@@ -1502,7 +1549,7 @@ export class VideoPlayerComponent implements OnInit, AfterViewInit, OnDestroy {
         video.addEventListener('timeupdate', this.hoverTimeListener);
       }
       claimHoverPreview(video);
-      void playHoverPreview(video, this.playbackUrl(source, token), {
+      void playHoverPreview(video, url, {
         seekSec: segmentWindow ? segmentWindow.segment_start_sec : 0,
       });
     });
@@ -1524,6 +1571,8 @@ export class VideoPlayerComponent implements OnInit, AfterViewInit, OnDestroy {
       }
       releaseHoverPreview(video);
     }
+    this.hoverClip?.release();
+    this.hoverClip = undefined;
     this.chunkHover.set(null);
   }
 
@@ -1604,30 +1653,12 @@ export class VideoPlayerComponent implements OnInit, AfterViewInit, OnDestroy {
   }
 
   private prefetchAhead() {
-    const source = this.nextSourceToWarm();
-    const token = source ? localStorage.getItem('video_lab_token') : null;
-    if (!source || !token) return;
-    const url = this.playbackUrl(source, token);
-    if (!this.prefetchEl) {
-      const video = document.createElement('video');
-      video.muted = true;
-      video.preload = 'auto';
-      video.playsInline = true;
-      video.setAttribute('aria-hidden', 'true');
-      this.prefetchEl = video;
-    }
-    if (this.prefetchEl.dataset['previewUrl'] === url) return;
-    this.prefetchEl.dataset['previewUrl'] = url;
-    this.prefetchEl.src = url;
-    this.prefetchEl.load();
-  }
-
-  private clearPrefetch() {
-    const video = this.prefetchEl;
-    if (!video) return;
-    video.removeAttribute('src');
-    video.load();
-    this.prefetchEl = undefined;
+    const source = this.nextSourceToWarm() ?? '';
+    if (source === this.nextClipSource) return;
+    const previous = this.nextClip;
+    this.nextClipSource = source;
+    this.nextClip = source ? this.clips.acquire(source, ClipPriority.Next) : undefined;
+    previous?.release();
   }
 
   private rememberChunk(chunk: ChunkSearchResult) {

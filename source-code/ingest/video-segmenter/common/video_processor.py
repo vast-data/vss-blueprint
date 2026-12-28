@@ -76,9 +76,24 @@ def parse_field_order(ffmpeg_stderr: str) -> Optional[str]:
     return "tff" if tff >= bff else "bff"
 
 
+def capped_video_size(
+    width: int, height: int, max_short_side: int
+) -> Optional[Tuple[int, int]]:
+    """Downscale size so the shorter side fits max_short_side, preserving aspect ratio.
+
+    Returns None when no downscale is needed (smaller videos are never upscaled).
+    """
+    short_side = min(width, height)
+    if max_short_side <= 0 or short_side < 2 or short_side <= max_short_side:
+        return None
+    ratio = max_short_side / float(short_side)
+    return (_even(width * ratio), _even(height * ratio))
+
+
 def output_video_filters(
     square_size: Optional[Tuple[int, int]],
     field_order: Optional[str],
+    scale_size: Optional[Tuple[int, int]] = None,
 ) -> Optional[str]:
     """ffmpeg -vf chain. Deinterlace before any scale so the field lines stay paired."""
     filters = []
@@ -86,10 +101,12 @@ def output_video_filters(
         filters.append("yadif=0:0:0")
     elif field_order == "bff":
         filters.append("yadif=0:1:0")
-    if square_size is not None:
+    target = scale_size if scale_size is not None else square_size
+    if target is not None:
         filters.append(
-            f"scale={square_size[0]}:{square_size[1]}:flags=lanczos"
+            f"scale={target[0]}:{target[1]}:flags=lanczos"
         )
+    if square_size is not None:
         filters.append("setsar=1")
     if not filters:
         return None
@@ -190,6 +207,7 @@ class VideoProcessor:
             logging.info(f"Loading video file: {original_filename}")
             probe = VideoFileClip(temp_input_path)
             probed_duration = probe.duration
+            probed_width, probed_height = int(probe.w), int(probe.h)
             probe.close()
             del probe
             gc.collect()
@@ -226,7 +244,20 @@ class VideoProcessor:
                     "Separating %s fields before encode so fast pans stay a single picture",
                     field_order,
                 )
-            video_filters = output_video_filters(square_size, field_order)
+            max_short_side = self.settings.max_output_short_side
+            base_w, base_h = square_size if square_size is not None else (probed_width, probed_height)
+            capped_size = capped_video_size(base_w, base_h, max_short_side)
+            if capped_size is not None:
+                logging.info(
+                    "Downscaling %dx%d to %dx%d (max_output_short_side=%d)",
+                    base_w,
+                    base_h,
+                    capped_size[0],
+                    capped_size[1],
+                    max_short_side,
+                )
+            scale_size = capped_size if capped_size is not None else square_size
+            video_filters = output_video_filters(square_size, field_order, scale_size=scale_size)
 
             logging.info(
                 f"Video duration: {total_duration:.2f}s, creating {total_segments} segments "

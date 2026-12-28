@@ -3,7 +3,9 @@ Semantic video search API endpoints
 """
 import asyncio
 import logging
+from concurrent.futures import ThreadPoolExecutor
 from fastapi import APIRouter, HTTPException, status, Depends
+from src.models.user import User
 from src.schemas.search import VideoSearchRequest, VideoSearchResponse
 from src.services.auth_service import CurrentUser
 from src.config import get_settings
@@ -14,6 +16,12 @@ from src.services.llm_service import get_llm_service
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/search", tags=["Search"])
 
+# A search waits on the embedding model, VastDB and the AI summary. Running it here
+# keeps the event loop free, so one worker can serve other requests meanwhile.
+_search_pool = ThreadPoolExecutor(
+    max_workers=get_settings().search_max_parallel, thread_name_prefix="search"
+)
+
 
 @router.post("", response_model=VideoSearchResponse)
 async def search_videos(
@@ -23,6 +31,13 @@ async def search_videos(
     """
     Hybrid semantic search (caption text + video embeddings), with VastDB ACL and metadata filters.
     """
+    return await asyncio.get_running_loop().run_in_executor(
+        _search_pool, _run_search, request, current_user
+    )
+
+
+def _run_search(request: VideoSearchRequest, current_user: User) -> VideoSearchResponse:
+    """Whole search, blocking. Runs in a _search_pool thread."""
     logger.info(
         f"Search request from {current_user.username}: query='{request.query}', "
         f"top_k={request.top_k}, llm_top_n={request.llm_top_n}, "
@@ -76,8 +91,7 @@ async def search_videos(
         chunk_results = vastdb_service.group_results_by_chunk(
             results, current_user, request.query, request.top_k
         )
-        chunk_results = await asyncio.to_thread(
-            vastdb_service.attach_stream_siblings,
+        chunk_results = vastdb_service.attach_stream_siblings(
             chunk_results,
             current_user,
             request.include_public,

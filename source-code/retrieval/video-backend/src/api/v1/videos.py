@@ -359,6 +359,60 @@ async def stream_video(
         )
 
 
+@router.get("/thumbnail")
+async def get_video_thumbnail(
+    source: str = Query(..., description="S3 source URL (s3://bucket/key)"),
+    token: str = Query(..., description="JWT authentication token"),
+):
+    """
+    Small JPEG for a result card, so the page does not load video to show a picture.
+    The token is in the URL because <img> cannot send custom headers.
+    """
+    from botocore.exceptions import ClientError
+    from src.services.auth_service import get_current_user_from_token
+    from src.utils.thumbnails import ThumbnailError, get_thumbnail
+
+    try:
+        await get_current_user_from_token(token)
+    except Exception as e:
+        logger.error(f"Authentication failed: {str(e)}")
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid or expired token",
+        )
+
+    bucket, _, key = source[5:].partition("/")
+    if not source.startswith("s3://") or not bucket or not key:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Invalid S3 URL format. Expected: s3://bucket/key",
+        )
+
+    def load() -> bytes:
+        s3_service = get_s3_service()
+        meta = s3_service.head_object_for_stream(bucket, key)
+        return get_thumbnail(
+            bucket,
+            key,
+            meta.etag,
+            lambda: s3_service.generate_download_url(bucket, key, expires_in=60),
+        )
+
+    try:
+        data = await asyncio.to_thread(load)
+    except (ClientError, ThumbnailError) as e:
+        logger.warning(f"No thumbnail for s3://{bucket}/{key}: {str(e)}")
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="No thumbnail for this video",
+        )
+    return Response(
+        content=data,
+        media_type="image/jpeg",
+        headers={"Cache-Control": "private, max-age=86400"},
+    )
+
+
 @router.get("/playback-url")
 async def get_playback_presigned_url(
     source: str = Query(..., description="S3 source URL (s3://bucket/key)"),

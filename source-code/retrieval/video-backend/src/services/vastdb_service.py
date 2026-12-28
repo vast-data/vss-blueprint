@@ -8,6 +8,7 @@ import pyarrow as pa
 import pandas as pd
 import time
 import os
+import threading
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
 from typing import Any, Dict, List, Optional, Set
@@ -86,6 +87,8 @@ class VastDBService:
         self.settings = settings
         self.client = None
         self._adbc_connection = None
+        self._adbc_base_conn = None
+        self._adbc_lock = threading.Lock()
         self._connect()
         self._setup_adbc()
     
@@ -142,6 +145,42 @@ class VastDBService:
         except Exception as e:
             logger.error(f"Failed to setup ADBC: {e}")
             self._adbc_connection = None
+
+    def _adbc_connect(self):
+        """Return a cloned ADBC connection sharing one AdbcDatabase per worker.
+
+        libadbc_driver_vastdb.so leaks a logging thread (~4-5 MB) every time a new
+        AdbcDatabase is created and closed. Keeping one base connection per worker
+        and cloning it per query avoids the leak while allowing parallel queries.
+        """
+        if not self._adbc_connection:
+            raise RuntimeError("ADBC not configured")
+        with self._adbc_lock:
+            if self._adbc_base_conn is None:
+                self._adbc_base_conn = adbc_driver_manager.dbapi.connect(
+                    driver=self._adbc_connection["driver_path"],
+                    db_kwargs={
+                        "vast.db.endpoint": self._adbc_connection["endpoint"],
+                        "vast.db.access_key": self._adbc_connection["access_key"],
+                        "vast.db.secret_key": self._adbc_connection["secret_key"],
+                    },
+                )
+            try:
+                return self._adbc_base_conn.adbc_clone()
+            except Exception:
+                try:
+                    self._adbc_base_conn.close()
+                except Exception:
+                    pass
+                self._adbc_base_conn = adbc_driver_manager.dbapi.connect(
+                    driver=self._adbc_connection["driver_path"],
+                    db_kwargs={
+                        "vast.db.endpoint": self._adbc_connection["endpoint"],
+                        "vast.db.access_key": self._adbc_connection["access_key"],
+                        "vast.db.secret_key": self._adbc_connection["secret_key"],
+                    },
+                )
+                return self._adbc_base_conn.adbc_clone()
     
     def similarity_search(
         self,
@@ -401,14 +440,7 @@ class VastDBService:
             formatted_sql = self._format_sql_for_display(formatted_sql)
             
             # Execute query using ADBC
-            with adbc_driver_manager.dbapi.connect(
-                driver=self._adbc_connection["driver_path"],
-                db_kwargs={
-                    "vast.db.endpoint": self._adbc_connection["endpoint"],
-                    "vast.db.access_key": self._adbc_connection["access_key"],
-                    "vast.db.secret_key": self._adbc_connection["secret_key"]
-                }
-            ) as conn:
+            with self._adbc_connect() as conn:
                 with conn.cursor() as cursor:
                     cursor.execute(sql_query)
                     arrow_table = cursor.fetch_arrow_table()
@@ -1113,14 +1145,7 @@ class VastDBService:
             logger.debug(f"Fetching video by source: {source}")
             
             # Execute query using ADBC
-            with adbc_driver_manager.dbapi.connect(
-                driver=self._adbc_connection["driver_path"],
-                db_kwargs={
-                    "vast.db.endpoint": self._adbc_connection["endpoint"],
-                    "vast.db.access_key": self._adbc_connection["access_key"],
-                    "vast.db.secret_key": self._adbc_connection["secret_key"]
-                }
-            ) as conn:
+            with self._adbc_connect() as conn:
                 with conn.cursor() as cursor:
                     cursor.execute(sql_query)
                     arrow_table = cursor.fetch_arrow_table()
@@ -1189,14 +1214,7 @@ class VastDBService:
     def _execute_adbc_query(self, sql_query: str):
         if not self._adbc_connection:
             raise RuntimeError("ADBC not configured")
-        with adbc_driver_manager.dbapi.connect(
-            driver=self._adbc_connection["driver_path"],
-            db_kwargs={
-                "vast.db.endpoint": self._adbc_connection["endpoint"],
-                "vast.db.access_key": self._adbc_connection["access_key"],
-                "vast.db.secret_key": self._adbc_connection["secret_key"],
-            },
-        ) as conn:
+        with self._adbc_connect() as conn:
             with conn.cursor() as cursor:
                 cursor.execute(sql_query)
                 return cursor.fetch_arrow_table().to_pandas()
@@ -1893,12 +1911,15 @@ class VastDBService:
 
 # Global VastDB service instance
 _vastdb_service: VastDBService | None = None
+_vastdb_service_lock = threading.Lock()
 
 
 def get_vastdb_service() -> VastDBService:
     """Get or create global VastDB service instance"""
     global _vastdb_service
     if _vastdb_service is None:
-        _vastdb_service = VastDBService()
+        with _vastdb_service_lock:
+            if _vastdb_service is None:
+                _vastdb_service = VastDBService()
     return _vastdb_service
 

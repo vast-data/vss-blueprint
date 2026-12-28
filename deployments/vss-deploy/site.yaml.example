@@ -4,6 +4,7 @@ site:
   namespace: vss                     # Kubernetes namespace; must already exist and be attached to DataEngine
   ingress_domain: vastdata.com       # hosts: vss-lab, vss-backend, vss-streamer, vss-batch-sync
   kubeconfig:                        # optional path; the shell KUBECONFIG wins when set
+  backend_replicas: 2                # number of video-backend pods (4 uvicorn workers each)
 
 https:                               # optional. Leave cert and key empty for HTTP only.
   cert:                              # path to the certificate; set together with key
