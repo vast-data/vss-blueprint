@@ -87,8 +87,6 @@ class VastDBService:
         self.settings = settings
         self.client = None
         self._adbc_connection = None
-        self._adbc_base_conn = None
-        self._adbc_lock = threading.Lock()
         self._connect()
         self._setup_adbc()
     
@@ -147,40 +145,17 @@ class VastDBService:
             self._adbc_connection = None
 
     def _adbc_connect(self):
-        """Return a cloned ADBC connection sharing one AdbcDatabase per worker.
-
-        libadbc_driver_vastdb.so leaks a logging thread (~4-5 MB) every time a new
-        AdbcDatabase is created and closed. Keeping one base connection per worker
-        and cloning it per query avoids the leak while allowing parallel queries.
-        """
+        """Open an ADBC connection to VastDB."""
         if not self._adbc_connection:
             raise RuntimeError("ADBC not configured")
-        with self._adbc_lock:
-            if self._adbc_base_conn is None:
-                self._adbc_base_conn = adbc_driver_manager.dbapi.connect(
-                    driver=self._adbc_connection["driver_path"],
-                    db_kwargs={
-                        "vast.db.endpoint": self._adbc_connection["endpoint"],
-                        "vast.db.access_key": self._adbc_connection["access_key"],
-                        "vast.db.secret_key": self._adbc_connection["secret_key"],
-                    },
-                )
-            try:
-                return self._adbc_base_conn.adbc_clone()
-            except Exception:
-                try:
-                    self._adbc_base_conn.close()
-                except Exception:
-                    pass
-                self._adbc_base_conn = adbc_driver_manager.dbapi.connect(
-                    driver=self._adbc_connection["driver_path"],
-                    db_kwargs={
-                        "vast.db.endpoint": self._adbc_connection["endpoint"],
-                        "vast.db.access_key": self._adbc_connection["access_key"],
-                        "vast.db.secret_key": self._adbc_connection["secret_key"],
-                    },
-                )
-                return self._adbc_base_conn.adbc_clone()
+        return adbc_driver_manager.dbapi.connect(
+            driver=self._adbc_connection["driver_path"],
+            db_kwargs={
+                "vast.db.endpoint": self._adbc_connection["endpoint"],
+                "vast.db.access_key": self._adbc_connection["access_key"],
+                "vast.db.secret_key": self._adbc_connection["secret_key"],
+            },
+        )
     
     def similarity_search(
         self,
