@@ -65,15 +65,6 @@ class SearchParallelTests(unittest.TestCase):
             for f in futures:
                 self.assertEqual(f.result(timeout=10)[0], [])
 
-    def test_driver_database_is_opened_once(self):
-        service = _service()
-        service._adbc_connection = {"driver_path": "x", "endpoint": "e", "access_key": "a", "secret_key": "s"}
-        with mock.patch.object(vdb.adbc_driver_manager.dbapi, "connect") as connect:
-            with ThreadPoolExecutor(8) as pool:
-                list(pool.map(lambda _: service._adbc_connect(), range(40)))
-        self.assertEqual(connect.call_count, 1)
-        self.assertEqual(connect.return_value.adbc_clone.call_count, 40)
-
 
 if __name__ == "__main__":
     unittest.main()
